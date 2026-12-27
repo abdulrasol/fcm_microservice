@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Eviction limit bounds, from the plan (3.8): values outside are clamped.
@@ -165,32 +166,24 @@ impl DeviceStore {
         .execute(&mut *transaction)
         .await?;
 
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE app = ? AND uid = ?")
-                .bind(app)
-                .bind(uid)
-                .fetch_one(&mut *transaction)
-                .await?;
-
-        let mut evicted = 0;
-        if count > max_per_uid {
-            let excess = count - max_per_uid;
-            let result = sqlx::query(
-                "DELETE FROM devices WHERE rowid IN (\
-                 SELECT rowid FROM devices WHERE app = ? AND uid = ? AND token <> ? \
-                 ORDER BY last_seen ASC, rowid ASC LIMIT ?)",
-            )
-            .bind(app)
-            .bind(uid)
-            .bind(token)
-            .bind(excess)
-            .execute(&mut *transaction)
-            .await?;
-            evicted = result.rows_affected() as usize;
-        }
+        // The token of this call always stays, next to the newest others. One
+        // statement, because D1 cannot read in the middle of a transaction.
+        let evicted = sqlx::query(
+            "DELETE FROM devices WHERE app = ? AND uid = ? AND rowid IN (\
+             SELECT rowid FROM devices WHERE app = ? AND uid = ? AND token <> ? \
+             ORDER BY last_seen DESC, rowid DESC LIMIT -1 OFFSET ?)",
+        )
+        .bind(app)
+        .bind(uid)
+        .bind(app)
+        .bind(uid)
+        .bind(token)
+        .bind(max_per_uid - 1)
+        .execute(&mut *transaction)
+        .await?;
 
         transaction.commit().await?;
-        Ok(evicted)
+        Ok(evicted.rows_affected() as usize)
     }
 
     /// Removes the token only if it belongs to `uid`.
@@ -1244,6 +1237,7 @@ mod tests {
             },
         );
         let tool_auth = Arc::new(ToolAuth {
+            proxy_secret: None,
             pool: pool.clone(),
             cookie: CookieConfig::with_hours(true, 12),
             login_limiter: RateLimiter::new(5, Duration::from_secs(900)),
@@ -1599,6 +1593,7 @@ mod tests {
             },
         );
         let tool_auth = Arc::new(ToolAuth {
+            proxy_secret: None,
             pool: pool.clone(),
             cookie: CookieConfig::with_hours(true, 12),
             login_limiter: RateLimiter::new(5, Duration::from_secs(900)),

@@ -761,19 +761,24 @@ impl ConfigStore {
             )
         })?;
 
+        let stored: Option<i64> =
+            sqlx::query_scalar("SELECT version FROM app_configs WHERE app = ?")
+                .bind(app)
+                .fetch_optional(&self.pool)
+                .await?;
+        if stored.is_none() {
+            return Err(ConfigError::NotFound);
+        }
+
         let mut transaction = self.pool.begin().await?;
         sqlx::query("DELETE FROM templates WHERE app = ?")
             .bind(app)
             .execute(&mut *transaction)
             .await?;
-        let deleted = sqlx::query("DELETE FROM app_configs WHERE app = ?")
+        sqlx::query("DELETE FROM app_configs WHERE app = ?")
             .bind(app)
             .execute(&mut *transaction)
             .await?;
-        if deleted.rows_affected() == 0 {
-            transaction.rollback().await?;
-            return Err(ConfigError::NotFound);
-        }
         sqlx::query(
             "INSERT INTO config_versions (app, section, content, changed_by) \
              VALUES (?, 'deleted', ?, ?)",
@@ -860,6 +865,16 @@ impl ConfigStore {
                 .fetch_optional(&self.pool)
                 .await?;
         let version = existing.unwrap_or(0) + 1;
+        // Read before the transaction: on D1 a transaction is one batch of
+        // writes. The write lock keeps these versions current.
+        let stored: HashMap<String, i64> =
+            sqlx::query("SELECT key, version FROM templates WHERE app = ?")
+                .bind(app)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .map(|row| (row.get("key"), row.get("version")))
+                .collect();
 
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
@@ -873,11 +888,7 @@ impl ConfigStore {
         .await?;
         // Delete only the templates that vanished from the document and upsert
         // the rest, so an import keeps each surviving template's `last_used_at`.
-        let existing: Vec<String> = sqlx::query_scalar("SELECT key FROM templates WHERE app = ?")
-            .bind(app)
-            .fetch_all(&mut *transaction)
-            .await?;
-        for key in &existing {
+        for key in stored.keys() {
             if !templates.contains_key(key) {
                 sqlx::query("DELETE FROM templates WHERE app = ? AND key = ?")
                     .bind(app)
@@ -897,13 +908,7 @@ impl ConfigStore {
             // version + 1, so an import never rewinds a template version. The
             // history of a template removed by the import stays in
             // `config_versions`.
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT version FROM templates WHERE app = ? AND key = ?")
-                    .bind(app)
-                    .bind(key)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-            let new_version = current.unwrap_or(0) + 1;
+            let new_version = stored.get(key).copied().unwrap_or(0) + 1;
             sqlx::query(
                 "INSERT INTO templates (app, key, definition, enabled, version, updated_by, updated_at) \
                  VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) \

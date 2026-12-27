@@ -10,7 +10,8 @@ use jsonwebtoken::jwk::{JwkSet, KeyAlgorithm};
 use jsonwebtoken::DecodingKey;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Google's public keys for Firebase Auth ID tokens.

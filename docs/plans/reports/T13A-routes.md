@@ -34,6 +34,8 @@ POST | /api/v1/send/template | service key, application key of the app or user t
 GET | /api/v1/campaigns | service key, application key of the app or user token | -
 POST | /api/v1/campaigns | service key, application key of the app or user token | -
 POST | /api/v1/campaigns/:id/cancel | user token | -
+POST | /api/v1/backend/devices/register | service key or application key of the app | -
+POST | /api/v1/backend/devices/unregister | service key or application key of the app | -
 POST | /api/v1/topics/subscribe | user token, or nothing for a public topic | -
 POST | /api/v1/topics/unsubscribe | user token, or nothing for a public topic | -
 POST | /api/v1/devices/register | user token | -

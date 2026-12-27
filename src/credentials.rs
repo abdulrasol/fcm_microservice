@@ -1,23 +1,34 @@
 //! The service account files of the tool (T16).
 //!
-//! The files live in one directory and are loaded into the maps of the running
-//! tool. The dashboard may install a new file or replace one, but only the
+//! The files live in one directory, or encrypted in D1 when the tool runs as a
+//! Worker, and are loaded into the maps of the running tool. The dashboard may install a new file or replace one, but only the
 //! owner may, the file is written atomically with the private permissions of
 //! the process, and nothing ever reads the file back to the dashboard.
 
 use async_trait::async_trait;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper::client::HttpConnector;
+#[cfg(not(target_arch = "wasm32"))]
 use hyper_rustls::HttpsConnector;
+#[cfg(not(target_arch = "wasm32"))]
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
+#[cfg(not(target_arch = "wasm32"))]
 use yup_oauth2::{authenticator::Authenticator, ServiceAccountAuthenticator, ServiceAccountKey};
+
+#[cfg(target_arch = "wasm32")]
+use crate::credential_vault::CredentialVault;
+#[cfg(target_arch = "wasm32")]
+use crate::google_token::{Authenticator, ServiceAccountKey};
 
 /// The scope the live check asks for.
 const MESSAGING_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
@@ -36,7 +47,28 @@ struct ServiceAccount {
     project_id: String,
 }
 
-pub type AuthMap = Arc<RwLock<HashMap<String, Authenticator<HttpsConnector<HttpConnector>>>>>;
+/// Issues access tokens for one service account.
+#[cfg(not(target_arch = "wasm32"))]
+pub type ServiceAuthenticator = Authenticator<HttpsConnector<HttpConnector>>;
+#[cfg(target_arch = "wasm32")]
+pub type ServiceAuthenticator = Authenticator;
+
+/// Builds the authenticator of a key. It fails when the key cannot be parsed.
+async fn authenticator(key: ServiceAccountKey) -> Result<ServiceAuthenticator, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        ServiceAccountAuthenticator::builder(key)
+            .build()
+            .await
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Authenticator::new(key).map_err(|error| error.to_string())
+    }
+}
+
+pub type AuthMap = Arc<RwLock<HashMap<String, ServiceAuthenticator>>>;
 pub type ProjectIdMap = Arc<RwLock<HashMap<String, String>>>;
 
 /// The apps that are disabled in this process.
@@ -133,8 +165,7 @@ pub struct GoogleVerifier;
 #[async_trait]
 impl CredentialVerifier for GoogleVerifier {
     async fn verify(&self, key: &ServiceAccountKey) -> Result<(), String> {
-        let authenticator = ServiceAccountAuthenticator::builder(key.clone())
-            .build()
+        let authenticator = authenticator(key.clone())
             .await
             .map_err(|error| format!("the service account could not be used: {}", error))?;
         let token =
@@ -213,6 +244,20 @@ pub async fn parse_and_validate(bytes: &[u8]) -> Result<ValidatedKey, Credential
         return Err(CredentialError::Invalid("the private key is not a PEM key"));
     }
 
+    let token_uri = object
+        .get("token_uri")
+        .and_then(Value::as_str)
+        .unwrap_or("https://oauth2.googleapis.com/token")
+        .to_string();
+
+    #[cfg(target_arch = "wasm32")]
+    let key = ServiceAccountKey {
+        private_key_id: Some(private_key_id.clone()),
+        private_key,
+        client_email: client_email.clone(),
+        token_uri,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let key = ServiceAccountKey {
         key_type: Some("service_account".to_string()),
         project_id: Some(project_id.clone()),
@@ -227,11 +272,7 @@ pub async fn parse_and_validate(bytes: &[u8]) -> Result<ValidatedKey, Credential
             .get("auth_uri")
             .and_then(Value::as_str)
             .map(str::to_string),
-        token_uri: object
-            .get("token_uri")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| "https://oauth2.googleapis.com/token".to_string()),
+        token_uri,
         auth_provider_x509_cert_url: object
             .get("auth_provider_x509_cert_url")
             .and_then(Value::as_str)
@@ -243,8 +284,7 @@ pub async fn parse_and_validate(bytes: &[u8]) -> Result<ValidatedKey, Credential
     };
 
     // The private key must be a real key: the authenticator parses it.
-    ServiceAccountAuthenticator::builder(key.clone())
-        .build()
+    authenticator(key.clone())
         .await
         .map_err(|_| CredentialError::Invalid("the private key could not be parsed"))?;
 
@@ -258,6 +298,7 @@ pub async fn parse_and_validate(bytes: &[u8]) -> Result<ValidatedKey, Credential
 }
 
 /// Loads one credential file into the maps of the tool.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn load_credential(
     path: &Path,
     auth_map: AuthMap,
@@ -314,6 +355,7 @@ pub async fn load_credential(
 }
 
 /// Loads every credential file of the directory.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn scan_credentials_dir(
     dir: &Path,
     auth_map: AuthMap,
@@ -338,6 +380,7 @@ pub async fn scan_credentials_dir(
 }
 
 /// Watches the directory for new credential files.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn watch_credentials_dir(
     dir: PathBuf,
     auth_map: AuthMap,
@@ -390,7 +433,10 @@ pub fn watch_credentials_dir(
 /// One operation at a time: the lock covers the whole install, so two
 /// uploads never write the same file at the same time.
 pub struct CredentialManager {
+    #[cfg(not(target_arch = "wasm32"))]
     dir: PathBuf,
+    #[cfg(target_arch = "wasm32")]
+    vault: CredentialVault,
     auth_map: AuthMap,
     project_map: ProjectIdMap,
     disabled: DisabledApps,
@@ -400,9 +446,10 @@ pub struct CredentialManager {
 }
 
 impl CredentialManager {
-    /// Opens the manager on a directory.
+    /// Opens the manager on a directory, or on the vault of the Worker.
     pub fn new(
-        dir: PathBuf,
+        #[cfg(not(target_arch = "wasm32"))] dir: PathBuf,
+        #[cfg(target_arch = "wasm32")] vault: CredentialVault,
         auth_map: AuthMap,
         project_map: ProjectIdMap,
         disabled: DisabledApps,
@@ -410,9 +457,13 @@ impl CredentialManager {
         enabled: bool,
     ) -> Self {
         // The directory of the files is created when the tool starts.
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = std::fs::create_dir_all(&dir);
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             dir,
+            #[cfg(target_arch = "wasm32")]
+            vault,
             auth_map,
             project_map,
             disabled,
@@ -428,13 +479,92 @@ impl CredentialManager {
     }
 
     /// The directory of the credential files.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn directory(&self) -> &Path {
         &self.dir
     }
 
     /// The path of the file of an app.
+    #[cfg(not(target_arch = "wasm32"))]
     fn path_of(&self, app: &str) -> PathBuf {
         self.dir.join(format!("{}.json", app))
+    }
+
+    /// The stored file of an app.
+    async fn read_file(&self, app: &str) -> Option<Vec<u8>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            tokio::fs::read(self.path_of(app)).await.ok()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.vault.read(app).await
+        }
+    }
+
+    /// Deletes the stored file of an app. A missing file is fine.
+    async fn delete_file(&self, app: &str) -> Result<(), CredentialError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match tokio::fs::remove_file(self.path_of(app)).await {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => {
+                    tracing::error!(app = %app, error = %error, "the credential file could not be removed");
+                    Err(CredentialError::Io)
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.vault.delete(app).await
+        }
+    }
+
+    /// Loads the stored file of an app into the maps, unless it is disabled.
+    async fn load(&self, app: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        load_credential(
+            &self.path_of(app),
+            self.auth_map.clone(),
+            self.project_map.clone(),
+            &self.disabled,
+        )
+        .await;
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.disabled.read().await.contains(app) {
+                return;
+            }
+            let Some(bytes) = self.vault.read(app).await else {
+                return;
+            };
+            let (Ok(account), Ok(key)) = (
+                serde_json::from_slice::<ServiceAccount>(&bytes),
+                serde_json::from_slice::<ServiceAccountKey>(&bytes),
+            ) else {
+                tracing::error!("Failed to read the service account of {}", app);
+                return;
+            };
+            match authenticator(key).await {
+                Ok(auth) => {
+                    self.auth_map.write().await.insert(app.to_string(), auth);
+                    self.project_map
+                        .write()
+                        .await
+                        .insert(app.to_string(), account.project_id);
+                }
+                Err(error) => tracing::error!("Failed to build auth for {}: {}", app, error),
+            }
+        }
+    }
+
+    /// Loads every stored credential when the Worker starts.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn load_all(&self) {
+        for app in self.vault.apps().await {
+            self.load(&app).await;
+        }
     }
 
     /// Installs a credential file for an app, or replaces the one it has.
@@ -458,8 +588,9 @@ impl CredentialManager {
 
         let key = parse_and_validate(bytes).await?;
 
-        let target = self.path_of(app);
-        let exists = target.exists() || self.project_map.read().await.contains_key(app);
+        // Kept in memory, so a failed load can undo the write.
+        let old_bytes = self.read_file(app).await;
+        let exists = old_bytes.is_some() || self.project_map.read().await.contains_key(app);
         if !replace {
             if exists {
                 return Err(CredentialError::Exists);
@@ -472,7 +603,7 @@ impl CredentialManager {
         let previous = if replace {
             let old_project = match self.project_map.read().await.get(app).cloned() {
                 Some(project) => Some(project),
-                None => self.project_id_of_file(&target).await,
+                None => self.metadata(app).await.map(|meta| meta.project_id),
             };
             match old_project {
                 Some(old_project) if old_project == key.app_project_id => old_project,
@@ -488,8 +619,6 @@ impl CredentialManager {
             CredentialError::LiveCheckFailed
         })?;
 
-        // The old file is kept in memory, so a failed load can undo the write.
-        let old_bytes = tokio::fs::read(&target).await.ok();
         // The identity of the replaced key is read before the new file lands.
         let replaced = if replace {
             self.metadata(app)
@@ -502,13 +631,7 @@ impl CredentialManager {
         self.write_atomic(app, &key.raw).await?;
 
         // The new file is loaded right away: the watcher is not waited for.
-        load_credential(
-            &target,
-            self.auth_map.clone(),
-            self.project_map.clone(),
-            &self.disabled,
-        )
-        .await;
+        self.load(app).await;
         let loaded = self
             .project_map
             .read()
@@ -521,16 +644,10 @@ impl CredentialManager {
             match old_bytes {
                 Some(old) => {
                     let _ = self.write_atomic(app, &old).await;
-                    load_credential(
-                        &target,
-                        self.auth_map.clone(),
-                        self.project_map.clone(),
-                        &self.disabled,
-                    )
-                    .await;
+                    self.load(app).await;
                 }
                 None => {
-                    let _ = tokio::fs::remove_file(&target).await;
+                    let _ = self.delete_file(app).await;
                     self.auth_map.write().await.remove(app);
                     self.project_map.write().await.remove(app);
                 }
@@ -552,6 +669,7 @@ impl CredentialManager {
     ///
     /// The temporary file lives in the same directory, does not end with
     /// `.json` and never reaches the watcher.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn write_atomic(&self, app: &str, bytes: &[u8]) -> Result<(), CredentialError> {
         let target = self.path_of(app);
         let temp = self
@@ -598,6 +716,12 @@ impl CredentialManager {
         Ok(())
     }
 
+    /// Stores the file of an app. One statement of D1 is already atomic.
+    #[cfg(target_arch = "wasm32")]
+    async fn write_atomic(&self, app: &str, bytes: &[u8]) -> Result<(), CredentialError> {
+        self.vault.write(app, bytes).await
+    }
+
     /// Stops an app at once: the file stays, the app sends nothing.
     pub async fn disable(&self, app: &str) -> Result<(), CredentialError> {
         if !app_name_ok(app) {
@@ -616,18 +740,11 @@ impl CredentialManager {
             return Err(CredentialError::Invalid("the app name is not valid"));
         }
         let _guard = self.lock.lock().await;
-        let target = self.path_of(app);
-        if !target.exists() {
+        if self.read_file(app).await.is_none() {
             return Err(CredentialError::NotFound);
         }
         self.disabled.write().await.remove(app);
-        load_credential(
-            &target,
-            self.auth_map.clone(),
-            self.project_map.clone(),
-            &self.disabled,
-        )
-        .await;
+        self.load(app).await;
         Ok(())
     }
 
@@ -637,13 +754,7 @@ impl CredentialManager {
             return Err(CredentialError::Invalid("the app name is not valid"));
         }
         let _guard = self.lock.lock().await;
-        let target = self.path_of(app);
-        if target.exists() {
-            if let Err(error) = tokio::fs::remove_file(&target).await {
-                tracing::error!(app = %app, error = %error, "the credential file could not be removed");
-                return Err(CredentialError::Io);
-            }
-        }
+        self.delete_file(app).await?;
         self.disabled.write().await.remove(app);
         self.auth_map.write().await.remove(app);
         self.project_map.write().await.remove(app);
@@ -655,9 +766,8 @@ impl CredentialManager {
         if !app_name_ok(app) {
             return None;
         }
-        let target = self.path_of(app);
-        let content = tokio::fs::read_to_string(&target).await.ok()?;
-        let value: Value = serde_json::from_str(&content).ok()?;
+        let content = self.read_file(app).await?;
+        let value: Value = serde_json::from_slice(&content).ok()?;
         let object = value.as_object()?;
         let project_id = object.get("project_id")?.as_str()?.to_string();
         let client_email = object.get("client_email")?.as_str()?.to_string();
@@ -673,20 +783,10 @@ impl CredentialManager {
     pub async fn is_disabled(&self, app: &str) -> bool {
         self.disabled.read().await.contains(app)
     }
-
-    /// The project id of a credential file, read from the file itself.
-    async fn project_id_of_file(&self, path: &Path) -> Option<String> {
-        let content = tokio::fs::read_to_string(path).await.ok()?;
-        let value: Value = serde_json::from_str(&content).ok()?;
-        value
-            .as_object()?
-            .get("project_id")?
-            .as_str()
-            .map(str::to_string)
-    }
 }
 
 /// A random suffix for the temporary file of an upload.
+#[cfg(not(target_arch = "wasm32"))]
 fn random_suffix() -> String {
     use rand::RngCore;
 

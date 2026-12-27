@@ -3,7 +3,7 @@
 # docs/plans/reports/T13A-routes.md.
 #
 # The route table is the one the Rust test `route_table_is_documented` compares
-# against the router built in `src/main.rs`. This script makes sure the human
+# against the router built in `src/lib.rs`. This script makes sure the human
 # document did not drift from it.
 #
 # Usage: bash scripts/check_permissions_doc.sh

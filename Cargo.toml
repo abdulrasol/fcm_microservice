@@ -1,23 +1,22 @@
 [package]
 name = "fcm_microservice"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
+[workspace]
+members = ["crates/sqlx-d1", "crates/reqwest-fetch", "crates/tokio-worker"]
+
+# The router and every rule live in the library. `src/bin/server.rs` serves them
+# natively; `src/worker.rs` serves them inside a Cloudflare Worker.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
-axum = "0.7.5"
-tokio = { version = "1.37.0", features = ["full"] }
+axum = { version = "0.7.5", default-features = false, features = ["form", "json", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
-yup-oauth2 = "8.3"
-hyper = { version = "0.14", features = ["client", "http1", "tcp"] }
-hyper-rustls = "0.24"
-dotenvy = "0.15"
 tracing = "0.1"
-tracing-subscriber = "0.3"
-tower-http = { version = "0.5.2", features = ["trace", "cors", "fs", "limit"] }
-sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio-rustls"] }
-notify = { version = "6.1" }
+tower-http = { version = "0.5.2", features = ["cors", "limit"] }
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 subtle = "2"
 async-trait = "0.1"
@@ -28,7 +27,40 @@ argon2 = "0.5"
 rand = "0.8"
 base64 = "0.22"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum = { version = "0.7.5", features = ["http1", "tokio"] }
+tokio = { version = "1.37.0", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+yup-oauth2 = "8.3"
+hyper = { version = "0.14", features = ["client", "http1", "tcp"] }
+hyper-rustls = "0.24"
+dotenvy = "0.15"
+tracing-subscriber = "0.3"
+tower-http = { version = "0.5.2", features = ["fs"] }
+sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio-rustls"] }
+notify = { version = "6.1" }
+
+# `src/lib.rs` uses the first three under the names of the crates they replace.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sqlx-d1 = { path = "crates/sqlx-d1" }
+reqwest-fetch = { path = "crates/reqwest-fetch" }
+tokio-worker = { path = "crates/tokio-worker" }
+worker = { version = "0.10", features = ["d1"] }
+worker-macros = "0.10"
+wasm-bindgen = "0.2"
+http-body-util = "0.1"
+tower = { version = "0.4", features = ["util"] }
+getrandom = { version = "0.2", features = ["js"] }
+aes-gcm = "0.10"
+
 [dev-dependencies]
+aes-gcm = "0.10"
 rsa = "0.9"
 tower = { version = "0.4", features = ["util"] }
 http-body-util = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

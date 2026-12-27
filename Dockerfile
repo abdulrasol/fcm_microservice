@@ -6,7 +6,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml ./
-RUN mkdir src && echo "fn main() {}" > src/main.rs
+COPY crates crates
+RUN mkdir src && echo "fn main() {}" > src/main.rs && touch src/lib.rs
 
 # Use sparse registry for faster and lighter index fetching
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
@@ -15,7 +16,8 @@ RUN cargo build --release
 RUN rm -rf src
 
 COPY src src
-RUN touch src/main.rs && cargo build --release
+COPY policies policies
+RUN touch src/main.rs src/lib.rs && cargo build --release
 
 # Runtime stage
 FROM debian:bookworm-slim

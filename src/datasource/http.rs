@@ -206,10 +206,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn now_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default()
+    crate::clock::unix_seconds().unsigned_abs()
 }
 
 fn url_path(url: &str) -> &str {
