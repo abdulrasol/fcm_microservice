@@ -91,10 +91,11 @@ impl From<sqlx::Error> for DeviceError {
     }
 }
 
-/// A device token: 32..=4096 bytes, only `[A-Za-z0-9:_\-.]`.
+/// A device token: 22..=4096 bytes, only `[A-Za-z0-9:_\-.]`. 22 is the length of
+/// a Firebase Installation ID, which newer SDKs register instead of a token.
 pub fn validate_token(token: &str) -> Result<(), String> {
-    if !(32..=4096).contains(&token.len()) {
-        return Err("a device token must be 32..=4096 bytes".to_string());
+    if !(22..=4096).contains(&token.len()) {
+        return Err("a device token must be 22..=4096 bytes".to_string());
     }
     if !token
         .bytes()
@@ -875,9 +876,9 @@ mod tests {
 
     #[tokio::test]
     async fn token_validation_rejects_bad_charset_and_length() {
-        assert!(validate_token(&"a".repeat(32)).is_ok());
+        assert!(validate_token(&"a".repeat(22)).is_ok());
         assert!(validate_token(&"a".repeat(4096)).is_ok());
-        assert!(validate_token(&"a".repeat(31)).is_err());
+        assert!(validate_token(&"a".repeat(21)).is_err());
         assert!(validate_token(&"a".repeat(4097)).is_err());
         assert!(validate_token("a b c d e f g h i j k l m n o p q").is_err());
         assert!(validate_token(&format!("{}!", "a".repeat(40))).is_err());
