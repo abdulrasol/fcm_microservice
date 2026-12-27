@@ -33,6 +33,20 @@ const LOCATION: &str = "me";
 /// The largest body the object reads. The router applies its own limits.
 const MAX_BODY_BYTES: usize = 128 * 1024;
 
+/// Writes one log line to the console of the Worker.
+struct ConsoleWriter;
+
+impl std::io::Write for ConsoleWriter {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        worker::console_log!("{}", String::from_utf8_lossy(line).trim_end());
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn service(env: &Env) -> Result<worker::Stub> {
     env.durable_object(SERVICE)?
         .id_from_name(INSTANCE)?
@@ -134,6 +148,14 @@ impl DurableObject for FcmService {
 /// Builds the state and the router, like the start of the native server.
 async fn start(env: &Env) -> std::result::Result<axum::Router, String> {
     environment::load(env);
+    // The logs of the service go to the logs of the Worker. A Worker has no
+    // clock to print, and Cloudflare stamps each line itself. A second start in
+    // the same isolate keeps the first subscriber.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(|| ConsoleWriter)
+        .with_ansi(false)
+        .without_time()
+        .try_init();
     let database = env.d1(DATABASE).map_err(|error| error.to_string())?;
     let pool = sqlx::SqlitePool::new(database);
     let _checked = crate::build_cors_layer()?;

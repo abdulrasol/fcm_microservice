@@ -52,6 +52,7 @@ http-body-util = "0.1"
 tower = { version = "0.4", features = ["util"] }
 getrandom = { version = "0.2", features = ["js"] }
 aes-gcm = "0.10"
+tracing-subscriber = "0.3"
 
 [dev-dependencies]
 aes-gcm = "0.10"
