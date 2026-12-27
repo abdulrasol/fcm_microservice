@@ -107,6 +107,14 @@ impl FcmTransport for HttpFcm {
         } else {
             // A dead token only makes sense for a token-targeted message.
             let token_targeted = message.pointer("/message/token").is_some();
+            let (status_code, error_code) = error_codes(&body);
+            tracing::warn!(
+                app,
+                http_status = status.as_u16(),
+                status = %status_code,
+                error_code = %error_code,
+                "FCM rejected a message"
+            );
             Ok(FcmOutcome::Rejected {
                 http_status: status.as_u16(),
                 dead_token: token_targeted && is_dead_token(&body),
@@ -168,6 +176,25 @@ pub fn build_message(
     }
 
     json!({ "message": message })
+}
+
+/// The `status` and `errorCode` names of an FCM error body, for the log. The
+/// message text is left out: it can repeat the token.
+fn error_codes(body: &str) -> (String, String) {
+    let value = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let status = value.pointer("/error/status").and_then(Value::as_str);
+    let code = value
+        .pointer("/error/details")
+        .and_then(Value::as_array)
+        .and_then(|details| {
+            details
+                .iter()
+                .find_map(|detail| detail.get("errorCode").and_then(Value::as_str))
+        });
+    (
+        status.unwrap_or("unknown").to_string(),
+        code.unwrap_or("unknown").to_string(),
+    )
 }
 
 /// The narrow dead-token rule of T8 (plan 3.8): only an explicit `UNREGISTERED`
@@ -505,6 +532,16 @@ mod tests {
             }
         }"#;
         assert!(is_dead_token(body));
+    }
+
+    #[test]
+    fn error_codes_reads_names_and_skips_the_message() {
+        let body = r#"{"error":{"status":"UNAUTHENTICATED","message":"secret-token","details":[{"errorCode":"THIRD_PARTY_AUTH_ERROR"}]}}"#;
+        assert_eq!(
+            error_codes(body),
+            ("UNAUTHENTICATED".into(), "THIRD_PARTY_AUTH_ERROR".into())
+        );
+        assert_eq!(error_codes("nope"), ("unknown".into(), "unknown".into()));
     }
 
     #[test]
