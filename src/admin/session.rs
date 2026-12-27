@@ -10,7 +10,6 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqlitePool};
 use std::fmt::Write as _;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The `__Host-` prefix forces `Secure`, `Path=/` and no `Domain`.
 pub const SECURE_COOKIE_NAME: &str = "__Host-fcm_session";
@@ -33,15 +32,13 @@ pub struct CookieConfig {
 
 impl CookieConfig {
     pub fn from_env() -> Self {
-        let secure = std::env::var("COOKIE_SECURE")
-            .ok()
+        let secure = crate::environment::var("COOKIE_SECURE")
             .map(|value| {
                 let value = value.trim().to_ascii_lowercase();
                 !(value == "false" || value == "0" || value == "no")
             })
             .unwrap_or(true);
-        let hours = std::env::var("ADMIN_SESSION_HOURS")
-            .ok()
+        let hours = crate::environment::var("ADMIN_SESSION_HOURS")
             .and_then(|value| value.trim().parse::<i64>().ok())
             .unwrap_or(DEFAULT_SESSION_HOURS)
             .clamp(1, MAX_SESSION_HOURS);
@@ -94,10 +91,7 @@ impl CookieConfig {
 
 /// Current UTC time in seconds; sessions are compared as integers, not text.
 pub fn now_epoch() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0)
+    crate::clock::unix_seconds()
 }
 
 /// A fresh session token: 32 random bytes, base64url without padding.

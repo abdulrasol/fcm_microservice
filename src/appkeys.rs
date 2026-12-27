@@ -9,7 +9,8 @@ use crate::admin::session::{generate_token, hash_token};
 use sqlx::{Row, SqlitePool};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 /// The prefix of every application key.
 pub const APP_KEY_PREFIX: &str = "fcm_";

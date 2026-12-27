@@ -7,13 +7,14 @@
 use crate::admin::password;
 use crate::config::store::{ConfigError, ConfigStore};
 use crate::db;
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 
 /// Temporary password alphabet: no `0`, `O`, `1`, `l` or `I` to avoid
 /// transcription mistakes when the password is copied by hand.
 const TEMP_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 const TEMP_LENGTH: usize = 20;
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The usage message.
 pub fn usage() -> String {
     [
@@ -26,6 +27,7 @@ pub fn usage() -> String {
     .join("\n")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Runs a command line command and returns the exit code.
 ///
 /// Only called when at least one argument exists; an unknown one => code 2.
@@ -68,6 +70,7 @@ pub async fn run(args: &[String]) -> i32 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Accepts exactly `<command> --email <value>`.
 fn email_argument(args: &[String]) -> Option<&str> {
     if args.len() == 4 && args[2] == "--email" {
@@ -149,12 +152,12 @@ pub async fn create_owner(pool: &SqlitePool, raw_email: &str) -> Result<String, 
 /// temporary password.
 pub async fn reset_owner_password(pool: &SqlitePool, raw_email: &str) -> Result<String, String> {
     let email = normalize_email(raw_email)?;
-    let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, role FROM tool_users WHERE email = ?")
-            .bind(&email)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("database error: {}", error))?;
+    let row: Option<(i64, String)> = sqlx::query("SELECT id, role FROM tool_users WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| format!("database error: {}", error))?
+        .map(|row| (row.get("id"), row.get("role")));
     let (user_id, role) = match row {
         Some(row) => row,
         None => return Err(format!("no account for '{}'", email)),
@@ -199,6 +202,7 @@ pub async fn reset_owner_password(pool: &SqlitePool, raw_email: &str) -> Result<
     Ok(temporary)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn create_owner_command(email: &str) -> i32 {
     let pool = match db::init_db().await {
         Ok(pool) => pool,
@@ -220,6 +224,7 @@ async fn create_owner_command(email: &str) -> i32 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn reset_owner_command(email: &str) -> i32 {
     let pool = match db::init_db().await {
         Ok(pool) => pool,
@@ -241,6 +246,7 @@ async fn reset_owner_command(email: &str) -> i32 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn import(app: &str, path: &str) -> i32 {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -290,6 +296,7 @@ async fn import(app: &str, path: &str) -> i32 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn export(app: &str) -> i32 {
     let pool = match db::init_db().await {
         Ok(pool) => pool,

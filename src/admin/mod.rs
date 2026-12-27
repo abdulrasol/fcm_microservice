@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod history;
 pub mod keys;
 pub mod password;
+pub mod proxy;
 pub mod session;
 pub mod templates;
 pub mod users;
@@ -48,12 +49,14 @@ pub struct ToolAuth {
     /// Hash of a random throwaway password, used when the email is unknown.
     pub dummy_hash: String,
     pub allowed_origins: Vec<String>,
+    /// The secret of the trusted dashboard proxy, when one is configured.
+    pub proxy_secret: Option<String>,
 }
 
 impl ToolAuth {
     pub async fn new(pool: SqlitePool) -> Result<Arc<Self>, String> {
         let dummy_hash = password::hash_password(&session::generate_token()).await?;
-        let allowed_origins = std::env::var("CORS_ALLOWED_ORIGINS")
+        let allowed_origins = crate::environment::var("CORS_ALLOWED_ORIGINS")
             .unwrap_or_default()
             .split(',')
             .map(|entry| entry.trim().to_string())
@@ -66,6 +69,7 @@ impl ToolAuth {
             login_limiter: RateLimiter::new(LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW),
             dummy_hash,
             allowed_origins,
+            proxy_secret: proxy::configured_secret(),
         }))
     }
 }
@@ -304,6 +308,10 @@ async fn csrf_guard(State(state): State<Arc<AppState>>, request: Request, next: 
     }
 
     let headers = request.headers();
+    // The proxy is a server: no browser can send its secret across sites.
+    if proxy::is_trusted(state.tool_auth.proxy_secret.as_deref(), headers) {
+        return next.run(request).await;
+    }
     let header_ok = headers
         .get("x-requested-with")
         .and_then(|value| value.to_str().ok())
@@ -599,6 +607,8 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
 }
 
 /// Deletes expired sessions every hour; the task dies with the process.
+/// A Worker has no timer of its own: its cron trigger does this cleanup.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn spawn_session_cleanup(tool_auth: Arc<ToolAuth>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(3600));
@@ -712,6 +722,7 @@ pub(crate) mod tests {
         )
         .with_app_keys(app_keys);
         let tool_auth = Arc::new(ToolAuth {
+            proxy_secret: None,
             pool: pool.clone(),
             cookie: session::CookieConfig::with_hours(true, 12),
             login_limiter: RateLimiter::new(LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW),

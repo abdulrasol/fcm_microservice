@@ -151,11 +151,15 @@ pub async fn create_app(
         .map_err(map_credential_error)?;
 
     // The configuration is created after the file: a failure here must not
-    // leave half an app behind.
-    if let Err(error) = state.config.create_app(&app, &user.email).await {
-        let _ = state.credentials.remove(&app).await;
-        let _ = db::forget_app_credentials(&state.db, &app).await;
-        return Err(super::map_config_error(error).into());
+    // leave half an app behind. A Worker can hold the configuration of an app
+    // moved from another server, without its file: the app keeps it.
+    let moved = cfg!(target_arch = "wasm32") && state.config.get(&app).is_some();
+    if !moved {
+        if let Err(error) = state.config.create_app(&app, &user.email).await {
+            let _ = state.credentials.remove(&app).await;
+            let _ = db::forget_app_credentials(&state.db, &app).await;
+            return Err(super::map_config_error(error).into());
+        }
     }
     let _ = db::record_app_credentials(&state.db, &app, &user.email).await;
 

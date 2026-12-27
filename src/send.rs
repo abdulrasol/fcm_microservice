@@ -106,7 +106,17 @@ impl FcmTransport for HttpFcm {
             Ok(FcmOutcome::Accepted { body })
         } else {
             // A dead token only makes sense for a token-targeted message.
-            let token_targeted = message.pointer("/message/token").is_some();
+            let fid_targeted = message.pointer("/message/fid").is_some();
+            let token_targeted = fid_targeted || message.pointer("/message/token").is_some();
+            let (status_code, error_code) = error_codes(&body);
+            tracing::warn!(
+                app,
+                http_status = status.as_u16(),
+                status = %status_code,
+                error_code = %error_code,
+                fid_targeted,
+                "FCM rejected a message"
+            );
             Ok(FcmOutcome::Rejected {
                 http_status: status.as_u16(),
                 dead_token: token_targeted && is_dead_token(&body),
@@ -162,6 +172,7 @@ pub fn build_message(
     }
 
     match dest {
+        Destination::Token(token) if is_installation_id(token) => message["fid"] = json!(token),
         Destination::Token(token) => message["token"] = json!(token),
         Destination::Topic(topic) => message["topic"] = json!(topic),
         Destination::Condition(condition) => message["condition"] = json!(condition),
@@ -170,8 +181,34 @@ pub fn build_message(
     json!({ "message": message })
 }
 
+/// The `status` and `errorCode` names of an FCM error body, for the log. The
+/// message text is left out: it can repeat the token.
+fn error_codes(body: &str) -> (String, String) {
+    let value = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let status = value.pointer("/error/status").and_then(Value::as_str);
+    let code = value
+        .pointer("/error/details")
+        .and_then(Value::as_array)
+        .and_then(|details| {
+            details
+                .iter()
+                .find_map(|detail| detail.get("errorCode").and_then(Value::as_str))
+        });
+    (
+        status.unwrap_or("unknown").to_string(),
+        code.unwrap_or("unknown").to_string(),
+    )
+}
+
+/// Newer web SDKs register a 22-character Firebase Installation ID, which FCM
+/// takes as `fid`. A registration token is longer and contains a `:`.
+fn is_installation_id(target: &str) -> bool {
+    target.len() == 22 && !target.contains(':')
+}
+
 /// The narrow dead-token rule of T8 (plan 3.8): only an explicit `UNREGISTERED`
-/// detail, or an `INVALID_ARGUMENT` that names `message.token`, removes a device.
+/// detail, or an `INVALID_ARGUMENT` that names `message.token` or `message.fid`,
+/// removes a device.
 fn is_dead_token(body: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
         return false;
@@ -203,7 +240,9 @@ fn is_dead_token(body: &str) -> bool {
                         violation
                             .get("field")
                             .and_then(Value::as_str)
-                            .is_some_and(|field| field.ends_with("message.token"))
+                            .is_some_and(|field| {
+                                field.ends_with("message.token") || field.ends_with("message.fid")
+                            })
                     })
                 })
         })
@@ -505,6 +544,36 @@ mod tests {
             }
         }"#;
         assert!(is_dead_token(body));
+    }
+
+    #[test]
+    fn an_installation_id_is_sent_as_fid() {
+        let send = |target: &str| {
+            build_message(
+                "t",
+                None,
+                None,
+                &BTreeMap::new(),
+                None,
+                &Destination::Token(target.to_string()),
+            )
+        };
+        let fid = "f".repeat(22);
+        assert_eq!(send(&fid)["message"]["fid"], fid.as_str());
+        assert!(send(&fid)["message"].get("token").is_none());
+        let token = format!("{fid}:{}", "t".repeat(100));
+        assert_eq!(send(&token)["message"]["token"], token.as_str());
+        assert!(send(&token)["message"].get("fid").is_none());
+    }
+
+    #[test]
+    fn error_codes_reads_names_and_skips_the_message() {
+        let body = r#"{"error":{"status":"UNAUTHENTICATED","message":"secret-token","details":[{"errorCode":"THIRD_PARTY_AUTH_ERROR"}]}}"#;
+        assert_eq!(
+            error_codes(body),
+            ("UNAUTHENTICATED".into(), "THIRD_PARTY_AUTH_ERROR".into())
+        );
+        assert_eq!(error_codes("nope"), ("unknown".into(), "unknown".into()));
     }
 
     #[test]

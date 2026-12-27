@@ -6,7 +6,8 @@ use super::{AdminError, AdminJson, ToolAuth};
 use crate::auth::client_ip;
 use crate::db;
 use crate::AppState;
-use axum::extract::{ConnectInfo, FromRequestParts, State};
+use crate::peer::ConnectInfo;
+use axum::extract::{FromRequestParts, State};
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
@@ -222,6 +223,11 @@ impl FromRequestParts<Arc<AppState>> for AuthedUser {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
+        let proxy_secret = state.tool_auth.proxy_secret.as_deref();
+        if super::proxy::is_trusted(proxy_secret, &parts.headers) {
+            return super::proxy::authenticate(&state.tool_auth, &parts.headers).await;
+        }
+
         let cookie_name = state.tool_auth.cookie.name();
         let token = session::read_cookie(
             parts

@@ -1,8 +1,9 @@
 use crate::auth::{self, AuthError};
+use crate::peer::ConnectInfo;
 use crate::validation;
 use crate::AppState;
 use axum::{
-    extract::{ConnectInfo, State},
+    extract::State,
     http::{header, HeaderMap, StatusCode},
     Json,
 };

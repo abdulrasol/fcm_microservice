@@ -1,16 +1,20 @@
-use sqlx::sqlite::{Sqlite, SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
+use sqlx::sqlite::{Sqlite, SqliteRow};
+#[cfg(not(target_arch = "wasm32"))]
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Executor, Row, SqlitePool};
 use std::collections::{HashMap, VecDeque};
-use std::env;
-use std::path::Path;
-use std::str::FromStr;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::clock::Instant;
 use crate::config::{Quota, Review, ReviewMode};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
-    let db_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data.db".to_string());
+    use std::path::Path;
+    use std::str::FromStr;
+
+    let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://data.db".to_string());
     let db_path = db_url.replace("sqlite://", "");
 
     // Create the database file if it doesn't exist
@@ -33,6 +37,8 @@ pub async fn init_db() -> Result<SqlitePool, sqlx::Error> {
 /// Creates the tables and runs the safe migrations.
 ///
 /// Kept separate from `init_db()` so the tests can run it on `sqlite::memory:`.
+/// D1 gets the same tables from `migrations/`.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
@@ -315,6 +321,7 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 }
 
 /// Does `table` already have `column`? Used to make the `ALTER`s idempotent.
+#[cfg(not(target_arch = "wasm32"))]
 async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> Result<bool, sqlx::Error> {
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
         .bind(table)
@@ -992,10 +999,9 @@ pub async fn insert_campaign_checked(
     .execute(&mut *tx)
     .await?;
 
-    let id = result.last_insert_rowid();
     tx.commit().await?;
     Ok(Inserted {
-        id,
+        id: result.last_insert_rowid(),
         status: status.to_string(),
     })
 }
@@ -1249,9 +1255,8 @@ pub async fn block_entity(
     .execute(&mut *tx)
     .await?;
 
-    let count = cancelled.rows_affected();
     tx.commit().await?;
-    Ok(count)
+    Ok(cancelled.rows_affected())
 }
 
 /// Removes the block of one entity. A missing block is `false`.
@@ -1439,13 +1444,27 @@ pub async fn device_stats(pool: &SqlitePool, app: &str) -> Result<DeviceStats, s
 
 /// One device row exposed to the dashboard. The token is retained only long
 /// enough to derive its four-character hint or inspect its Firebase topics.
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(sqlx::FromRow))]
 pub struct AdminDeviceRow {
     pub id: i64,
     pub uid: String,
     pub platform: String,
     pub token: String,
     pub last_seen: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl sqlx::FromRow for AdminDeviceRow {
+    fn from_row(row: &SqliteRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            uid: row.try_get("uid")?,
+            platform: row.try_get("platform")?,
+            token: row.try_get("token")?,
+            last_seen: row.try_get("last_seen")?,
+        })
+    }
 }
 
 /// The newest 100 devices of an app for the dashboard diagnostic table.
@@ -1690,16 +1709,18 @@ pub async fn insert_account(
     .bind(password_hash)
     .execute(&mut *tx)
     .await?;
-    let id = result.last_insert_rowid();
     for app in apps {
-        sqlx::query("INSERT INTO tool_user_apps (user_id, app) VALUES (?, ?)")
-            .bind(id)
-            .bind(app)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO tool_user_apps (user_id, app) \
+             SELECT id, ? FROM tool_users WHERE email = ?",
+        )
+        .bind(app)
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
-    Ok(id)
+    Ok(result.last_insert_rowid())
 }
 
 /// Replaces the app bindings of one account in one transaction.
@@ -2380,7 +2401,7 @@ mod tests {
     async fn stale_recovery_runs_before_serving() {
         // The recovery must run after the store is open and before the server
         // starts serving, so an orphaned campaign is never dispatched.
-        let main_source = include_str!("main.rs");
+        let main_source = include_str!("lib.rs");
         let open = main_source
             .find("ConfigStore::new")
             .expect("the startup must open the store");

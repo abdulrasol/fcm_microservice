@@ -235,6 +235,7 @@ async fn harness(resolver: Option<TestServer>) -> Harness {
     .with_app_keys(app_keys.clone());
 
     let tool_auth = Arc::new(crate::admin::ToolAuth {
+        proxy_secret: None,
         pool: pool.clone(),
         cookie: session::CookieConfig::with_hours(true, 12),
         login_limiter: RateLimiter::new(5, Duration::from_secs(900)),

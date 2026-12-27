@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Eviction limit bounds, from the plan (3.8): values outside are clamped.
@@ -90,10 +91,11 @@ impl From<sqlx::Error> for DeviceError {
     }
 }
 
-/// A device token: 32..=4096 bytes, only `[A-Za-z0-9:_\-.]`.
+/// A device token: 22..=4096 bytes, only `[A-Za-z0-9:_\-.]`. 22 is the length of
+/// a Firebase Installation ID, which newer SDKs register instead of a token.
 pub fn validate_token(token: &str) -> Result<(), String> {
-    if !(32..=4096).contains(&token.len()) {
-        return Err("a device token must be 32..=4096 bytes".to_string());
+    if !(22..=4096).contains(&token.len()) {
+        return Err("a device token must be 22..=4096 bytes".to_string());
     }
     if !token
         .bytes()
@@ -165,32 +167,24 @@ impl DeviceStore {
         .execute(&mut *transaction)
         .await?;
 
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE app = ? AND uid = ?")
-                .bind(app)
-                .bind(uid)
-                .fetch_one(&mut *transaction)
-                .await?;
-
-        let mut evicted = 0;
-        if count > max_per_uid {
-            let excess = count - max_per_uid;
-            let result = sqlx::query(
-                "DELETE FROM devices WHERE rowid IN (\
-                 SELECT rowid FROM devices WHERE app = ? AND uid = ? AND token <> ? \
-                 ORDER BY last_seen ASC, rowid ASC LIMIT ?)",
-            )
-            .bind(app)
-            .bind(uid)
-            .bind(token)
-            .bind(excess)
-            .execute(&mut *transaction)
-            .await?;
-            evicted = result.rows_affected() as usize;
-        }
+        // The token of this call always stays, next to the newest others. One
+        // statement, because D1 cannot read in the middle of a transaction.
+        let evicted = sqlx::query(
+            "DELETE FROM devices WHERE app = ? AND uid = ? AND rowid IN (\
+             SELECT rowid FROM devices WHERE app = ? AND uid = ? AND token <> ? \
+             ORDER BY last_seen DESC, rowid DESC LIMIT -1 OFFSET ?)",
+        )
+        .bind(app)
+        .bind(uid)
+        .bind(app)
+        .bind(uid)
+        .bind(token)
+        .bind(max_per_uid - 1)
+        .execute(&mut *transaction)
+        .await?;
 
         transaction.commit().await?;
-        Ok(evicted)
+        Ok(evicted.rows_affected() as usize)
     }
 
     /// Removes the token only if it belongs to `uid`.
@@ -882,9 +876,9 @@ mod tests {
 
     #[tokio::test]
     async fn token_validation_rejects_bad_charset_and_length() {
-        assert!(validate_token(&"a".repeat(32)).is_ok());
+        assert!(validate_token(&"a".repeat(22)).is_ok());
         assert!(validate_token(&"a".repeat(4096)).is_ok());
-        assert!(validate_token(&"a".repeat(31)).is_err());
+        assert!(validate_token(&"a".repeat(21)).is_err());
         assert!(validate_token(&"a".repeat(4097)).is_err());
         assert!(validate_token("a b c d e f g h i j k l m n o p q").is_err());
         assert!(validate_token(&format!("{}!", "a".repeat(40))).is_err());
@@ -1244,6 +1238,7 @@ mod tests {
             },
         );
         let tool_auth = Arc::new(ToolAuth {
+            proxy_secret: None,
             pool: pool.clone(),
             cookie: CookieConfig::with_hours(true, 12),
             login_limiter: RateLimiter::new(5, Duration::from_secs(900)),
@@ -1599,6 +1594,7 @@ mod tests {
             },
         );
         let tool_auth = Arc::new(ToolAuth {
+            proxy_secret: None,
             pool: pool.clone(),
             cookie: CookieConfig::with_hours(true, 12),
             login_limiter: RateLimiter::new(5, Duration::from_secs(900)),

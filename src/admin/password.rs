@@ -63,10 +63,16 @@ pub fn validate_password(password: &str, email: &str) -> Result<(), String> {
 
 /// Hashes a password into a PHC string with a fresh salt.
 pub async fn hash_password(password: &str) -> Result<String, String> {
-    let password = password.to_string();
-    tokio::task::spawn_blocking(move || hash_blocking(&password))
-        .await
-        .map_err(|error| format!("the password hashing task failed: {}", error))?
+    #[cfg(target_arch = "wasm32")]
+    return hash_blocking(password);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let password = password.to_string();
+        tokio::task::spawn_blocking(move || hash_blocking(&password))
+            .await
+            .map_err(|error| format!("the password hashing task failed: {}", error))?
+    }
 }
 
 fn hash_blocking(password: &str) -> Result<String, String> {
@@ -80,12 +86,18 @@ fn hash_blocking(password: &str) -> Result<String, String> {
 /// Verifies a password against a stored PHC string; a malformed hash never
 /// matches, so a corrupt row cannot be logged into.
 pub async fn verify_password(hash: &str, password: &str) -> bool {
-    let hash = hash.to_string();
-    let password = password.to_string();
-    // A panicking hashing task is treated as a failed verification.
-    tokio::task::spawn_blocking(move || verify_blocking(&hash, &password))
-        .await
-        .unwrap_or(false)
+    #[cfg(target_arch = "wasm32")]
+    return verify_blocking(hash, password);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let hash = hash.to_string();
+        let password = password.to_string();
+        // A panicking hashing task is treated as a failed verification.
+        tokio::task::spawn_blocking(move || verify_blocking(&hash, &password))
+            .await
+            .unwrap_or(false)
+    }
 }
 
 fn verify_blocking(hash: &str, password: &str) -> bool {

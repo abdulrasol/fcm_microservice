@@ -1,0 +1,12 @@
+[package]
+name = "tokio-worker"
+version = "0.1.0"
+edition = "2021"
+description = "The part of the tokio API this service uses, on the event loop of a Cloudflare Worker"
+publish = false
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = "0.10"
+wasm-bindgen-futures = "0.4"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }

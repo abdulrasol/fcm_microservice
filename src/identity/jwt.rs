@@ -30,7 +30,7 @@ pub struct SystemEnv;
 
 impl EnvSource for SystemEnv {
     fn get(&self, name: &str) -> Option<String> {
-        std::env::var(name).ok().filter(|value| !value.is_empty())
+        crate::environment::var(name).filter(|value| !value.is_empty())
     }
 }
 
