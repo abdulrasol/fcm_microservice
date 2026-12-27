@@ -4,6 +4,8 @@ main = "build/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 preview_urls = false
+# The address the apps call. A Custom Domain, not a Route (see docs/cloudflare.md).
+routes = [{ pattern = "fcm.subultech.top", custom_domain = true }]
 
 [build]
 command = "cargo install -q worker-build@^0.10 && worker-build --release"

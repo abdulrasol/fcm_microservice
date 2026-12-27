@@ -21,9 +21,9 @@ wrangler d1 migrations apply DB --remote
 wrangler deploy
 ```
 
-The first deploy answers on `*.workers.dev`. Production stays on the home
-server until the Custom Domain `fcm.subultech.top` is moved to the Worker. Use a
-Custom Domain, not a Route: the Watt Worker calls that name from the same zone.
+`wrangler.toml` attaches the Custom Domain `fcm.subultech.top`, so a deploy
+updates production. Use a Custom Domain, not a Route: the Watt Worker calls that
+name from the same zone.
 
 ## Local run
 
@@ -36,10 +36,19 @@ wrangler dev --local
 
 ## Cutover
 
+Done on 2026-12-27.
+
 1. Move the data: devices, app keys, topics, history and users from
    `data/data.db`, and the `device_tokens` of `watt-db`, without duplicates.
-2. Upload the service account of each app in the dashboard.
-3. Move the Custom Domain. To go back, move it back to the home server.
+2. Upload the service account of each app in the dashboard. Only `watt` has been
+   uploaded so far.
+3. Replace the tunnel CNAME of `fcm.subultech.top` with the Custom Domain. To go
+   back, delete the Custom Domain and recreate the proxied CNAME to the tunnel,
+   which is still configured. The home server does not get anything registered
+   or sent after the move.
+
+The legacy `API_KEY` was not set on the Worker: it had been published in a web
+app and must be treated as leaked.
 
 ## Differences from the native server
 
